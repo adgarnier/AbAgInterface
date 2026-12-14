@@ -2,6 +2,7 @@ import os
 import pandas as pd
 from utils import read_pdb_line, get_sabdab_details, pqr2xyzr
 import subprocess
+import shutil
 
 from constants import EXPOSED_DIR, RAW_STRUCTURES_DIR
 
@@ -54,7 +55,7 @@ class System:
         self.surface_atoms = set(self.surface_atoms)
 
 
-def run_command(command):
+def run_command(command, cwd=None):
     try:
         cmd = command
         proc = subprocess.run(
@@ -63,6 +64,7 @@ def run_command(command):
             check=True,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
+            cwd=cwd,
         )
         return proc.stdout.decode("ascii")
     except subprocess.CalledProcessError as e:
@@ -151,7 +153,7 @@ def get_systems(idcode, cdr_atoms, antigen_chains, cdr_chain, ab_chains, cdr_num
             f.write("".join(complex_pdb))
 
         cmd = f"""
-        pdb2pqr30 --ff=AMBER --keep-chain --noopt --nodebump {ab_ag_complex.fpdb} {ab_ag_complex.fpqr};
+        pdb2pqr --ff=AMBER --keep-chain --noopt --nodebump {ab_ag_complex.fpdb} {ab_ag_complex.fpqr};
         if [ -f {ab_ag_complex.fpqr} ];
         then 
             grep "ATOM" {ab_ag_complex.fpqr} > {prot_dir}/tmp.pqr;
@@ -177,21 +179,30 @@ def get_systems(idcode, cdr_atoms, antigen_chains, cdr_chain, ab_chains, cdr_num
 
 
 def run_nanoshaper(systems: list, recalc: bool):
+    nanoshaper = shutil.which("NanoShaper") or shutil.which("nanoshaper")
+    if not nanoshaper:
+        raise RuntimeError("NanoShaper executable not found on PATH")
+
     for system in systems:
         print(system.fname)
         system.trim_xyzr(ab_ag_complex.fpqr, ab_ag_complex.fxyzr)
 
         if os.path.isfile(system.fexposed) and not recalc:
-            print("SKIPPED", system.fexposed)
-            system.get_surface_atoms()
-            continue
+            try:
+                system.get_surface_atoms()
+            except KeyError:
+                print("STALE exposed indices; recalculating", system.fexposed)
+                system.surface_atoms.clear()
+            else:
+                print("SKIPPED", system.fexposed)
+                continue
 
         cmd = f"""sed "s/__XYZRFILENAME__/{system.fxyzr.split('/')[-1]}/" template.prm > {system.prot_dir}conf.prm"""
         os.system(cmd)
 
         print("running NanoShaper")
-        cmd = f"docker run -i --cpus=8 --mount type=bind,source={system.prot_dir},target=/App registry-gitlab.iit.it/sdecherchi/nanoshaper:0.7.8 conf.prm"
-        run_command(cmd)
+        cmd = f'"{nanoshaper}" conf.prm'
+        run_command(cmd, cwd=system.prot_dir)
 
         os.system(
             f"cp {system.prot_dir}exposedIndices.txt {system.fexposed}; rm -f {system.prot_dir}exposedIndices.txt"

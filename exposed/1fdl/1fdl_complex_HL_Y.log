@@ -1,0 +1,20 @@
+2022-05-05 18:28:11,883 INFO:main.py:234:print_splash_screen:PDB2PQR v3.2.0: biomolecular structure conversion software.
+2022-05-05 18:28:11,883 INFO:main.py:236:print_splash_screen:Please cite:  Jurrus E, et al.  Improvements to the APBS biomolecular solvation software suite.  Protein Sci 27 112-128 (2018).
+2022-05-05 18:28:11,883 INFO:main.py:236:print_splash_screen:Please cite:  Dolinsky TJ, et al.  PDB2PQR: expanding and upgrading automated preparation of biomolecular structures for molecular simulations. Nucleic Acids Res 35 W522-W525 (2007).
+2022-05-05 18:28:11,883 INFO:main.py:741:main_driver:Checking and transforming input arguments.
+2022-05-05 18:28:11,884 INFO:main.py:745:main_driver:Loading topology files.
+2022-05-05 18:28:11,963 INFO:main.py:747:main_driver:Loading molecule: /home/pedror/IIT/cdr-db/scripts/../structures/exposed//1fdl/1fdl_complex_HL_Y.pdb
+2022-05-05 18:28:11,992 INFO:main.py:752:main_driver:Setting up molecule.
+2022-05-05 18:28:12,023 INFO:main.py:402:setup_molecule:Created biomolecule object with 561 residues and 4309 atoms.
+2022-05-05 18:28:12,023 INFO:main.py:756:main_driver:Setting termini states for biomolecule chains.
+2022-05-05 18:28:12,040 INFO:main.py:595:non_trivial:Loading forcefield.
+2022-05-05 18:28:12,049 INFO:main.py:599:non_trivial:Loading hydrogen topology definitions.
+2022-05-05 18:28:12,055 INFO:main.py:453:is_repairable:This biomolecule is clean.  No repair needed.
+2022-05-05 18:28:12,055 INFO:main.py:614:non_trivial:Updating disulfide bridges.
+2022-05-05 18:28:12,059 INFO:main.py:634:non_trivial:Adding hydrogens to biomolecule.
+2022-05-05 18:28:12,791 INFO:main.py:639:non_trivial:Optimizing hydrogen bonds
+2022-05-05 18:28:12,792 INFO:__init__.py:370:initialize_wat_optimization:Initializing water bonding optimization...
+2022-05-05 18:28:13,020 INFO:main.py:651:non_trivial:Applying force field to biomolecule states.
+2022-05-05 18:28:13,031 INFO:main.py:695:non_trivial:Regenerating headers.
+2022-05-05 18:28:13,033 INFO:main.py:720:non_trivial:Regenerating PDB lines.
+2022-05-05 18:28:13,095 WARNING:main.py:305:print_pqr:Ignoring 391 header lines in output.

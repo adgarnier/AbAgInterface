@@ -1,4 +1,6 @@
 import pandas as pd
+import os
+from glob import glob
 from Bio.Data.IUPACData import protein_letters_3to1 as AA_CONVERTER
 from abnumber import Chain
 from utils import read_pdb_line, get_sabdab_details, remove_redundant
@@ -50,7 +52,8 @@ class Structure:
                 try:
                     chain = Chain(seq, scheme=scheme)
                     chains[chainid] = chain
-                except:
+                except Exception as e:
+                    print(f"Chain annotation failed for {chainid}: {type(e).__name__}: {e}")
                     continue
 
             if len(chains) != 2:
@@ -248,8 +251,8 @@ class Atom:
 
 
 def run(x):
-    i, pdb = x
-    print(i, len(unique_pdbs), pdb)
+    i, pdb, df_details, scheme, cutoff = x
+    print(i, pdb)
     df_pdb = df_details.query(f'pdb == "{pdb}"')[["Hchain", "Lchain", "antigen_chain"]]
 
     # try:
@@ -305,7 +308,13 @@ if __name__ == "__main__":
         ),
     )
     df_removed = df.copy()
-    unique_pdbs = df_details.pdb.unique()
+    raw_structures_dir = os.path.join(os.path.dirname(__file__), "../structures/raw")
+    raw_pdbs = {
+        os.path.splitext(os.path.basename(path))[0]
+        for path in glob(os.path.join(raw_structures_dir, "*.pdb"))
+    }
+    unique_pdbs = sorted(set(df_details.pdb) & raw_pdbs)
+    print(f"Raw PDB files: {len(raw_pdbs)}\tProtein-antigen structures to process: {len(unique_pdbs)}")
 
     # df_r = run((0, "1adq"))
     # print(
@@ -329,13 +338,18 @@ if __name__ == "__main__":
     #     exit()
 
     with Pool(8) as p:
-        rs = p.map(run, [(i, pdb) for i, pdb in enumerate(unique_pdbs)])
+        rs = p.map(
+            run,
+            [(i, pdb, df_details, scheme, cutoff) for i, pdb in enumerate(unique_pdbs)],
+        )
 
     for r in rs:
+        if r is None:
+            continue
         if r[0] is not None:
-            df = df.append(r[0], ignore_index=True)
+            df = df._append(r[0], ignore_index=True)
         if r[1] is not None:
-            df_removed = df_removed.append(r[1], ignore_index=True)
+            df_removed = df_removed._append(r[1], ignore_index=True)
 
     print(f"PDBs: {len(df.idcode.unique())}\tCDRs: {len(df)}\tAbAg: {len(df)/6}")
     df.to_pickle("../data/cdr_epitope.pickle")
