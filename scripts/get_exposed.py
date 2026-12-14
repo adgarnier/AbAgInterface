@@ -194,7 +194,7 @@ def run_nanoshaper(systems: list, recalc: bool):
                 print("STALE exposed indices; recalculating", system.fexposed)
                 system.surface_atoms.clear()
             else:
-                print("SKIPPED", system.fexposed)
+                #print("SKIPPED", system.fexposed)
                 continue
 
         cmd = f"""sed "s/__XYZRFILENAME__/{system.fxyzr.split('/')[-1]}/" template.prm > {system.prot_dir}conf.prm"""

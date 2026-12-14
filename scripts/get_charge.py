@@ -57,7 +57,10 @@ def titrate(idcode, interface_sites, interface_chains, label):
     pkasfname = f"../structures/pkas/{idcode}_tits_{label}.txt"
 
     if os.path.isfile(pkasfname):
-        return read_tit(pkasfname)
+        titration = read_tit(pkasfname)
+        if not titration:
+            print(f"SKIPPING invalid or failed PypKa output: {pkasfname}")
+        return titration
 
     params = {
         "structure": newpdbfname,
@@ -104,12 +107,19 @@ def read_tit(fname):
     with open(fname) as f:
         content = f.readlines()
 
-        for i in content[0].split():
-            tmp_tits.append([])
+        # Failed PypKa runs save a traceback instead of a titration table.
+        if not content or not content[0].split() or content[0].split()[0] != "#pH":
+            return False
 
-        for line in content[1:]:
-            for i, col in enumerate(line.split()):
-                tmp_tits[i].append(float(col))
+        try:
+            for i in content[0].split():
+                tmp_tits.append([])
+
+            for line in content[1:]:
+                for i, col in enumerate(line.split()):
+                    tmp_tits[i].append(float(col))
+        except (ValueError, IndexError):
+            return False
 
         tits["pHs"] = tmp_tits[0]
         for i, res in enumerate(content[0].split()[1:]):
@@ -133,6 +143,12 @@ if __name__ == "__main__":
     epi_charges_unbound = []
     para_charges_unbound = []
     for idcode in idcodes:
+        pdbfname = f"../structures/raw/{idcode}.pdb"
+        if not os.path.isfile(pdbfname):
+            # Skip entries whose raw structure is unavailable for titration.
+            # print(f"SKIPPING {idcode}: structure file not found at {pdbfname}")
+            continue
+
         titrable_epitope, epitope_chains, args_epitope = get_titrable(
             "ag_ab_interface_res"
         )
@@ -157,7 +173,8 @@ if __name__ == "__main__":
             titrable_paratope, paratope_chains, args_paratope, paratope_tits
         )
 
-        print("epitope (unbound)", paratope_physiological_charge)
+        # corrected to use epitope_phsiological_charge
+        print("epitope (unbound)", epitope_physiological_charge)
         print("paratope (unbound)", paratope_physiological_charge)
 
         epi_charges_unbound.append(epitope_charge)
@@ -166,6 +183,9 @@ if __name__ == "__main__":
         interface_sites = set.union(titrable_epitope, titrable_paratope)
         interface_chains = set.union(epitope_chains, paratope_chains)
         tits = titrate(idcode, interface_sites, interface_chains, "complex")
+        if not tits:
+            print("PypKa complex run failed")
+            continue
 
         epitope_charge, epitope_physiological_charge = get_interface_charge(
             titrable_epitope, epitope_chains, args_epitope, tits

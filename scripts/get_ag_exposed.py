@@ -8,7 +8,7 @@ from constants import EXPOSED_DIR, RAW_STRUCTURES_DIR
 
 def get_systems(idcode, antigen_chains, cdr_chain, ab_chains):
     chain_res = {}
-    # print(f"{RAW_STRUCTURES_DIR}/{idcode}.pdb")
+    print(f"{RAW_STRUCTURES_DIR}/{idcode}.pdb")
     with open(f"{RAW_STRUCTURES_DIR}/{idcode}.pdb") as f:
         for line in f:
             if not line.startswith("ATOM"):

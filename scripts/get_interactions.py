@@ -1,6 +1,7 @@
 from scipy.spatial import distance
 import pandas as pd
 import numpy as np
+import os
 from utils import pqr2xyzr, read_pdb_line, get_sabdab_details
 
 # https://pubs.acs.org/doi/10.1021/ja034729u
@@ -39,18 +40,17 @@ class AbAgComplex:
     def label_chains(self):
         interesting_chains = self.ab_h_chain + self.ab_l_chain + self.ag_chain
         atoms = []
-        with open(f"../structures/raw/{self.idcode}.pdb") as f:
+        pdb_path = f"../structures/raw/{self.idcode}.pdb"
+        with open(pdb_path) as f:
             for line in f:
                 if line.startswith("ATOM "):
+                    # read_pdb_line returns four fields; residue insertion codes are in resnumb.
                     (
                         chain,
-                        cdr_id,
                         (resname, resnumb),
                         (aname, anumb),
                         coord,
                     ) = read_pdb_line(line)
-                    if cdr_id:
-                        resnumb = f"{resnumb}{cdr_id}"
                     if chain not in interesting_chains:
                         continue
                     atom = (chain, resname, resnumb, aname, anumb, coord)
@@ -61,7 +61,8 @@ class AbAgComplex:
         )
         self.ab_h_atoms = df_atoms.query(f"chain == '{self.ab_h_chain}'")
         self.ab_l_atoms = df_atoms.query(f"chain == '{self.ab_l_chain}'")
-        self.ag_atoms = df_atoms.query(f"chain.isin(list('{self.ag_chain}'))")
+        # Filter directly; query() rejects list(), while isin() needs chain IDs as a list.
+        self.ag_atoms = df_atoms[df_atoms["chain"].isin(list(self.ag_chain))]
 
         print(len(self.ab_h_atoms), len(self.ab_l_atoms), len(self.ag_atoms))
 
@@ -173,32 +174,29 @@ class AbAgComplex:
         return pd.DataFrame(interactions, columns=("Ab_i", "Ag_i", "distance"))
 
     def get_exposed(self):
-        from glob import glob
-
-        pqr_path = f"../structures/exposed/{self.idcode}/{self.idcode}_complex_*.pqr"
-        pqr = glob(pqr_path)
-        if len(pqr) != 1:
-            return None
-
-        exposed_path = (
-            f"../structures/exposed/{self.idcode}/{self.idcode}_complex_*.txt"
+        complex_name = (
+            f"{self.idcode}_complex_"
+            f"{self.ab_h_chain}{self.ab_l_chain}_{self.ag_chain}"
         )
-        exposed = glob(exposed_path)
-        if len(exposed) != 1:
+        pqr_path = f"../structures/exposed/{self.idcode}/{complex_name}.pqr"
+        exposed_path = (
+            f"../structures/exposed/{self.idcode}/{complex_name}_exposed.txt"
+        )
+        if not os.path.isfile(pqr_path) or not os.path.isfile(exposed_path):
+            print(f"SKIPPING: missing matching surface files for {complex_name}")
             return None
 
         atoms = []
-        with open(pqr[0]) as f:
+        with open(pqr_path) as f:
             for line in f:
+                # Residue insertion codes are already included in resnumb.
                 if line.startswith("ATOM "):
-                    chain, cdr_id, (_, resnumb), (aname, anumb), coord = read_pdb_line(
+                    chain, (_, resnumb), (aname, anumb), coord = read_pdb_line(
                         line
                     )
-                    if cdr_id:
-                        resnumb = f"{resnumb}{cdr_id}"
                     atoms.append([chain, aname, resnumb])
 
-        with open(exposed[0]) as f:
+        with open(exposed_path) as f:
             for line in f:
                 i_atom = int(line)
                 atom = atoms[i_atom]
@@ -230,26 +228,25 @@ def get_interactions(fname):
 
     df = pd.read_pickle(fname)
     interactions = []
-    idcodes = sorted(set(df["idcode"].values))
-    for i_idcode, idcode in enumerate(idcodes):
-        print(i_idcode, idcode)
-        sabdab_prot = df_sabdab_all.query(f'pdb == "{idcode}"')
-        antigen_type = sabdab_prot["antigen_type"].values[0]
+    idcodes = set(df["idcode"].values)
+    # One PDB can contain several antibody-antigen pairs; keep each row's chains together.
+    complexes = df_sabdab_all[df_sabdab_all["pdb"].isin(idcodes)].drop_duplicates(
+        subset=["pdb", "Hchain", "Lchain", "antigen_chain"]
+    )
+    for i_complex, (_, sabdab_prot) in enumerate(complexes.iterrows()):
+        idcode = sabdab_prot["pdb"]
+        hchain = str(sabdab_prot["Hchain"])
+        lchain = str(sabdab_prot["Lchain"])
+        ag_chain = sabdab_prot["antigen_chain"].replace(" | ", "")
+        print(i_complex, idcode, hchain, lchain, ag_chain)
+        pdb_path = f"../structures/raw/{idcode}.pdb"
+        if not os.path.isfile(pdb_path):
+            # Continue with available structures when a raw PDB is missing.
+            print(f"SKIPPING {idcode}: structure file not found at {pdb_path}")
+            continue
+        antigen_type = sabdab_prot["antigen_type"]
         if "peptide" in antigen_type:
             continue
-        hchain = (
-            "".join([str(i) if i == i else "" for i in sabdab_prot["Hchain"].values])
-            if sabdab_prot["Hchain"].values.any()
-            else ""
-        )
-        lchain = (
-            "".join([str(i) if i == i else "" for i in sabdab_prot["Lchain"].values])
-            if sabdab_prot["Lchain"].values.any()
-            else ""
-        )
-        ag_chain = "".join(
-            [i.replace(" | ", "") for i in sabdab_prot["antigen_chain"].values]
-        )
 
         wm = AbAgComplex(idcode, hchain, lchain, ag_chain)
         skip = wm.find()
