@@ -2,23 +2,14 @@ import argparse
 import json
 import os
 import pandas as pd
-from glob import glob
 from pathlib import Path
-from utils import read_pdb_line, get_sabdab_details, pqr2xyzr
+from utils import read_pdb_line, pqr2xyzr
 import subprocess
 import shutil
 from cif_to_pdb import convert_cif_to_pdb
 
-from constants import EXPOSED_DIR, RAW_STRUCTURES_DIR
+from constants import EXPOSED_DIR
 
-
-def iterate_prots(df_fname):
-    # b, e = 8500, 9000
-    df = pd.read_pickle(df_fname)  # .iloc[8500:]
-    # print(b, e)
-    print(f"CDRs: {len(df)}\tAbAg: {len(df)/6}")
-    for i, row in df.iterrows():
-        yield row
 
 
 class System:
@@ -76,158 +67,6 @@ def run_command(command, cwd=None):
         raise Exception(
             f"-> {command} <- did not run successfully\nMessage: {e.stdout.decode('ascii')}"
         )
-
-
-def get_pdb_input(idcode, ab_chains, antigen_chains):
-    """Convert a matching CIF to PDB, or use the existing raw PDB as fallback."""
-    required_chains = {
-        str(chain) for chain in ab_chains if pd.notna(chain)
-    } | set(antigen_chains)
-    cif_paths = sorted(glob(f"{RAW_STRUCTURES_DIR}/full_structure_cif/{idcode}.cif"))
-    # cif_paths = sorted(glob(f"{RAW_STRUCTURES_DIR}/cif/{idcode}_*_*.cif"))
-    matching_pdbs = []
-
-    for cif_path in cif_paths:
-        pdb_path = convert_cif_to_pdb(cif_path)
-        pdb_chains = set()
-        with open(pdb_path) as f:
-            for line in f:
-                if line.startswith(("ATOM", "HETATM")):
-                    chain = line[21].strip()
-                    if chain:
-                        pdb_chains.add(chain)
-        if required_chains.issubset(pdb_chains):
-            matching_pdbs.append(pdb_path)
-
-    if len(matching_pdbs) == 1:
-        print(f"Using converted CIF structure: {matching_pdbs[0]}")
-        return matching_pdbs[0]
-    if len(matching_pdbs) > 1:
-        raise ValueError(
-            f"Multiple CIF files for {idcode} contain chains "
-            f"{sorted(required_chains)}: {matching_pdbs}"
-        )
-
-    raw_pdb = Path(RAW_STRUCTURES_DIR) / f"{idcode}.pdb"
-    if raw_pdb.is_file():
-        if cif_paths:
-            print(
-                f"No matching CIF for {idcode} contains chains "
-                f"{sorted(required_chains)}; using existing PDB: {raw_pdb}"
-            )
-        else:
-            print(f"No CIF found for {idcode}; using existing PDB: {raw_pdb}")
-        return raw_pdb
-
-    raise FileNotFoundError(
-        f"No CIF or raw PDB for {idcode} contains the required chains "
-        f"{sorted(required_chains)}"
-    )
-
-
-def get_systems(idcode, cdr_atoms, antigen_chains, cdr_chain, ab_chains, cdr_numb):
-    complex_pdb = []
-    ab_cdr_atoms = []
-    chain_res = {}
-    pdb_input = get_pdb_input(idcode, ab_chains, antigen_chains)
-    with open(pdb_input) as f:
-        for line in f:
-            if not line.startswith("ATOM"):
-                continue
-            (
-                chain,
-                (resname, resnumb),
-                (aname, anumb),
-                (x, y, z),
-            ) = read_pdb_line(line)
-
-            if chain not in chain_res:
-                chain_res[chain] = []
-            chain_res[chain].append(resnumb)
-
-            if anumb in cdr_atoms and resnumb not in ab_cdr_atoms:
-                ab_cdr_atoms.append(resnumb)
-
-            if chain in ab_chains or chain in antigen_chains:
-                complex_pdb.append(line)
-
-    if ab_chains[0] != ab_chains[0] or ab_chains[1] != ab_chains[1]:
-        otherab_chain = ""
-        chains = ab_chains[0] if ab_chains[1] != ab_chains[1] else ab_chains[1]
-    else:
-        chains = "".join(ab_chains)
-        otherab_chain = chains.replace(cdr_chain, "").strip()
-
-    f_complex = f"{idcode}_complex_{chains}_{antigen_chains}"  # antibody + antigen
-    f_chaincomplex = f"{idcode}_chaincomplex_{cdr_chain}_{antigen_chains}"  # one antibody chain + antigen
-    f_cdrcomplex = f"{idcode}_cdrcomplex_{cdr_chain}{cdr_numb}_{antigen_chains}"  # one CDR + antigen
-    f_antibody = f"{idcode}_antibody_{chains}"  # only antibody
-    f_antigen = f"{idcode}_antigen_{antigen_chains}"  # only antigen
-
-    prot_dir = f"{EXPOSED_DIR}/{idcode}/"
-
-    ab_ag_complex = System(
-        f_complex,
-        {
-            chain: list(set(chain_res[chain]))
-            for chain in antigen_chains + cdr_chain + otherab_chain
-        },
-        prot_dir,
-    )
-    cdrchain_ag_complex = System(
-        f_chaincomplex,
-        {chain: list(set(chain_res[chain])) for chain in antigen_chains + cdr_chain},
-        prot_dir,
-    )
-    cdr_ag_complex = System(
-        f_cdrcomplex,
-        dict(
-            {chain: list(set(chain_res[chain])) for chain in antigen_chains},
-            **{cdr_chain: ab_cdr_atoms},
-        ),
-        prot_dir,
-    )
-    # cdrchain = System(f_cdrchain, {cdr_chain: ab_cdrchain_res})
-    antibody = System(
-        f_antibody,
-        {chain: list(set(chain_res[chain])) for chain in cdr_chain + otherab_chain},
-        prot_dir,
-    )
-    antigen = System(
-        f_antigen,
-        {chain: list(set(chain_res[chain])) for chain in antigen_chains},
-        prot_dir,
-    )
-
-    pdb2pqr_err = False
-    if not os.path.isfile(ab_ag_complex.fpqr):
-        with open(ab_ag_complex.fpdb, "w") as f:
-            f.write("".join(complex_pdb))
-
-        cmd = f"""
-        pdb2pqr --ff=AMBER --keep-chain --noopt --nodebump {ab_ag_complex.fpdb} {ab_ag_complex.fpqr};
-        if [ -f {ab_ag_complex.fpqr} ];
-        then 
-            grep "ATOM" {ab_ag_complex.fpqr} > {prot_dir}/tmp.pqr;
-            mv {prot_dir}/tmp.pqr {ab_ag_complex.fpqr};
-        fi
-        """
-        stdout = run_command(cmd)
-
-        # check if pdb2pqr crashed
-        if not os.path.isfile(ab_ag_complex.fpqr):
-            pdb2pqr_err = stdout
-    else:
-        print(f"SKIPPING pdb2pqr run of {ab_ag_complex.fpdb}")
-
-    return (
-        ab_ag_complex,
-        cdrchain_ag_complex,
-        cdr_ag_complex,
-        antibody,
-        antigen,
-        pdb2pqr_err,
-    )
 
 
 def run_nanoshaper(systems: list, recalc: bool, complex_system=None):
@@ -361,23 +200,77 @@ def get_pair_systems(idcode, chain_a, chain_b, cif_path):
     return complex_system, partner_a, partner_b, pdb2pqr_err, pqr_needs_update
 
 
-def get_pair_interfaces(atom_res, complex_system, partner_a, partner_b):
-    """Find atoms exposed on each isolated chain but buried in the complex."""
-    chain_a_atoms = partner_a.surface_atoms - complex_system.surface_atoms
-    chain_b_atoms = partner_b.surface_atoms - complex_system.surface_atoms
+def get_pair_interfaces(
+    atom_res,
+    complex_system,
+    partner_a,
+    partner_b,
+    contact_cutoff=5.0,
+    use_contact_filter=True,
+    use_burial_filter=True,
+):
+    """Select interface atoms using the enabled contact and burial filters."""
+    if use_contact_filter and contact_cutoff <= 0:
+        raise ValueError("contact_cutoff must be greater than zero")
+
+    chain_a = next(iter(partner_a.atoms))
+    chain_b = next(iter(partner_b.atoms))
+    coords = {}
+    with open(complex_system.fpqr) as f:
+        for line in f:
+            if line.startswith("ATOM "):
+                chain, _, (aname, anumb), (x, y, z) = read_pdb_line(line)
+                coords[anumb] = (chain, (x, y, z))
+
+    atoms_a = [atom for atom, details in coords.items() if details[0] == chain_a]
+    atoms_b = [atom for atom, details in coords.items() if details[0] == chain_b]
+    if not atoms_a or not atoms_b:
+        raise ValueError(f"No atom coordinates found for chains {chain_a} and {chain_b}")
+
+    if use_contact_filter:
+        from scipy.spatial import cKDTree
+
+        atom_pairs = cKDTree([coords[atom][1] for atom in atoms_a]).query_ball_tree(
+            cKDTree([coords[atom][1] for atom in atoms_b]), contact_cutoff
+        )
+        contact_a = {atoms_a[i] for i, neighbors in enumerate(atom_pairs) if neighbors}
+        contact_b = {atoms_b[j] for neighbors in atom_pairs for j in neighbors}
+    else:
+        contact_a = set()
+        contact_b = set()
+
+    if use_burial_filter:
+        buried_a = partner_a.surface_atoms - complex_system.surface_atoms
+        buried_b = partner_b.surface_atoms - complex_system.surface_atoms
+    else:
+        buried_a = set(atoms_a)
+        buried_b = set(atoms_b)
+
+    interface_a = buried_a & contact_a if use_contact_filter else buried_a
+    interface_b = buried_b & contact_b if use_contact_filter else buried_b
 
     def residues_for(atom_ids):
         return sorted({tuple(atom_res[atom_id][:3]) for atom_id in atom_ids})
 
     return (
-        chain_a_atoms,
-        chain_b_atoms,
-        residues_for(chain_a_atoms),
-        residues_for(chain_b_atoms),
+        interface_a,
+        interface_b,
+        residues_for(interface_a),
+        residues_for(interface_b),
+        contact_a,
+        contact_b,
+        buried_a if use_burial_filter else set(),
+        buried_b if use_burial_filter else set(),
     )
 
 
-def run_pair_workflow(df_pairs, output_path=None):
+def run_pair_workflow(
+    df_pairs,
+    output_path=None,
+    contact_cutoff=5.0,
+    use_contact_filter=True,
+    use_burial_filter=True,
+):
     """Run solvent-surface interface calculations for generic CIF chain pairs."""
     project_root = Path(__file__).resolve().parents[1]
     records = []
@@ -407,21 +300,43 @@ def run_pair_workflow(df_pairs, output_path=None):
 
         atom_res, recalc = pqr2xyzr(complex_system.fpqr, complex_system.fxyzr, 0)
         recalc = recalc or pqr_recalculated
-        run_nanoshaper(
-            [complex_system, partner_a, partner_b], recalc, complex_system
-        )
+        if use_burial_filter:
+            run_nanoshaper(
+                [complex_system, partner_a, partner_b], recalc, complex_system
+            )
         (
             chain_a_atoms,
             chain_b_atoms,
             chain_a_residues,
             chain_b_residues,
-        ) = get_pair_interfaces(atom_res, complex_system, partner_a, partner_b)
+            chain_a_contact_atoms,
+            chain_b_contact_atoms,
+            chain_a_buried_atoms,
+            chain_b_buried_atoms,
+        ) = get_pair_interfaces(
+            atom_res,
+            complex_system,
+            partner_a,
+            partner_b,
+            contact_cutoff,
+            use_contact_filter,
+            use_burial_filter,
+        )
 
         record = pair.to_dict()
         record["chain_a_interface_atoms"] = sorted(chain_a_atoms)
         record["chain_b_interface_atoms"] = sorted(chain_b_atoms)
         record["chain_a_interface_residues"] = chain_a_residues
         record["chain_b_interface_residues"] = chain_b_residues
+        record["chain_a_buried_surface_atoms"] = sorted(chain_a_buried_atoms)
+        record["chain_b_buried_surface_atoms"] = sorted(chain_b_buried_atoms)
+        record["chain_a_contact_atoms"] = sorted(chain_a_contact_atoms)
+        record["chain_b_contact_atoms"] = sorted(chain_b_contact_atoms)
+        record["interface_contact_cutoff_angstrom"] = (
+            contact_cutoff if use_contact_filter else None
+        )
+        record["interface_used_contact_filter"] = use_contact_filter
+        record["interface_used_burial_filter"] = use_burial_filter
         records.append(record)
 
     if output_path is None:
@@ -456,6 +371,8 @@ def run_pair_workflow(df_pairs, output_path=None):
     print(f"Pairs in input: {len(df_pairs)}")
     print(f"Pairs processed: {len(records)}")
     print(f"Pairs skipped: {len(skipped_pairs)}")
+    print(f"Contact filter enabled: {use_contact_filter}")
+    print(f"NanoShaper burial filter enabled: {use_burial_filter}")
     print(f"Interface atoms: chain A {atoms_a}; chain B {atoms_b}")
     print(f"Interface residues: chain A {residues_a}; chain B {residues_b}")
     if skipped_pairs:
@@ -471,183 +388,50 @@ def _json_default(value):
     raise TypeError(f"Cannot convert {type(value).__name__} to JSON")
 
 
-def get_interfaces(atom_res):
-    ag_ab_interface = antigen.surface_atoms - ab_ag_complex.surface_atoms
-    ag_cdrchain_interface = antigen.surface_atoms - cdrchain_ag_complex.surface_atoms
-    ag_cdr_interface = antigen.surface_atoms - cdr_ag_complex.surface_atoms
-    ab_ag_interface = antibody.surface_atoms - ab_ag_complex.surface_atoms
-    ag_interface = antigen.surface_atoms
-
-    ag_ab_interface_res = [atom_res[i] for i in ag_ab_interface]
-    ag_cdrchain_interface_res = [atom_res[i] for i in ag_cdrchain_interface]
-    ag_cdr_interface_res = [atom_res[i] for i in ag_cdr_interface]
-    ab_ag_interface_res = [atom_res[i] for i in ab_ag_interface]
-    ag_interface_res = [atom_res[i] for i in ag_interface]
-
-    # print(set(ag_ab_interface_res))
-    # print(set(ag_cdrchain_interface_res))
-    # print(set(ag_cdr_interface_res))
-    # print(set(ab_ag_interface_res))
-    # exit()
-
-    return (
-        (ag_ab_interface, ag_ab_interface_res),
-        (ag_cdrchain_interface, ag_cdrchain_interface_res),
-        (ag_cdr_interface, ag_cdr_interface_res),
-        (ab_ag_interface, ab_ag_interface_res),
-        (ag_interface, ag_interface_res),
-    )
-
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(
-        description="Calculate buried-surface interfaces from CDR or generic pair data."
+        description="Calculate contact interfaces for generic CIF chain pairs."
     )
     parser.add_argument(
         "--input",
-        help="Input pickle; generic pair data needs idcode, chain_a, chain_b, and cif_path columns",
+        required=True,
+        help="Pair-index pickle with idcode, chain_a, chain_b, and cif_path columns",
     )
     parser.add_argument(
         "--output",
-        help="Output base path; generic pair mode writes both pickle and readable JSON",
+        help="Output base path; writes both a pickle and readable JSON file",
+    )
+    parser.add_argument(
+        "--contact-cutoff",
+        type=float,
+        default=5.0,
+        help="Inter-chain atom distance in angstroms for the contact interface",
+    )
+    parser.add_argument(
+        "--no-contact-filter",
+        action="store_true",
+        help="Do not restrict interface atoms by inter-chain distance",
+    )
+    parser.add_argument(
+        "--no-burial-filter",
+        action="store_true",
+        help="Do not restrict interface atoms to NanoShaper-buried atoms",
     )
     args = parser.parse_args()
 
-    f_epitopes = args.input or "../data/cdr_epitope.pickle"
-    input_df = pd.read_pickle(f_epitopes)
+    input_df = pd.read_pickle(args.input)
     pair_columns = {"idcode", "chain_a", "chain_b", "cif_path"}
-    if pair_columns.issubset(input_df.columns):
-        run_pair_workflow(input_df, args.output)
-        raise SystemExit(0)
-
-    df_sabdab_all = get_sabdab_details()
-
-    new_df = []
-    c = 0
-    skipped_nonprotein = 0
-    skipped_pdb2pqr = 0
-    skipped_special_case = 0
-    pdb2pqr_fails = "PDB2PQR_FAILS"
-    os.system(f"rm -f {pdb2pqr_fails}")
-    for prot in iterate_prots(f_epitopes):
-        c += 1
-        print(c)
-
-        ab_chain_type = prot["chain_type"]
-        if prot["chain_type"] == "K":
-            ab_chain_type = "L"
-
-        df_sabdab_prot = df_sabdab_all.query(
-            f"pdb == '{prot['idcode']}' and {ab_chain_type}chain == '{prot['chainID']}'"
+    missing_columns = pair_columns - set(input_df.columns)
+    if missing_columns:
+        parser.error(
+            "input must be a generic chain-pair index; missing columns: "
+            + ", ".join(sorted(missing_columns))
         )
-        antigen_type = df_sabdab_prot["antigen_type"].values[0]
-        antigen_chains = df_sabdab_prot["antigen_chain"].values[0].replace(" | ", "")
-        if "protein" not in antigen_type:
-            print("IGNORING:", antigen_type)
-            skipped_nonprotein += 1
-            continue
-
-        antibody_chains = df_sabdab_prot[["Hchain", "Lchain"]].values[0]
-
-        if prot["idcode"] == "4cc8" and antigen_chains == "G":
-            print("IGNORING 4cc8")
-            skipped_special_case += 1
-            continue
-
-        prot_dir = f'{EXPOSED_DIR}/{prot["idcode"]}/'
-        if not os.path.isdir(prot_dir):
-            os.mkdir(prot_dir)
-
-        (
-            ab_ag_complex,
-            cdrchain_ag_complex,
-            cdr_ag_complex,
-            antibody,
-            antigen,
-            pdb2pqr_err,
-        ) = get_systems(
-            prot["idcode"],
-            prot["cdr_atoms"],
-            antigen_chains,
-            prot["chainID"],
-            antibody_chains,
-            prot["cdr"],
-        )
-
-        if pdb2pqr_err:
-            print(pdb2pqr_err)
-            with open(pdb2pqr_fails, "a") as f:
-                f.write(f"{prot['idcode']}\n")
-            skipped_pdb2pqr += 1
-            continue
-
-        if not antigen.atoms:
-            print(antigen)
-            print(antigen.atoms)
-            print("IGNORING:", prot)
-            exit()
-            continue
-
-        atom_res, recalc = pqr2xyzr(
-            ab_ag_complex.fpqr, ab_ag_complex.fxyzr, prot["cdr"]
-        )
-
-        run_nanoshaper(
-            [ab_ag_complex, cdrchain_ag_complex, cdr_ag_complex, antibody, antigen],
-            recalc,
-        )
-
-        (
-            (ag_ab_interface, ag_ab_interface_res),
-            (ag_cdrchain_interface, ag_cdrchain_interface_res),
-            (ag_cdr_interface, ag_cdr_interface_res),
-            (ab_ag_interface, ab_ag_interface_res),
-            (ag_interface, ag_interface_res),
-        ) = get_interfaces(atom_res)
-
-        prot["ag_ab_interface"] = ag_ab_interface  # Ag residues interfacing with the Ab
-        prot[
-            "ag_cdrchain_interface"
-        ] = ag_cdrchain_interface  # Ab residues interfacing with one Ab chain
-        prot[
-            "ag_cdr_interface"
-        ] = ag_cdr_interface  # Ag residues interfacing with one CDR
-        prot["ab_ag_interface"] = ab_ag_interface  # Ab residues interfacing with the Ag
-        prot["ag_interface"] = ag_interface
-
-        prot["ag_ab_interface_res"] = ag_ab_interface_res
-        prot["ag_cdrchain_interface_res"] = ag_cdrchain_interface_res
-        prot["ag_cdr_interface_res"] = ag_cdr_interface_res
-        prot["ab_ag_interface_res"] = ab_ag_interface_res
-        prot["ag_interface_res"] = ag_interface_res
-
-        new_df.append(prot.to_dict())
-
-    print(c)
-
-    df = pd.DataFrame(new_df)
-    output_path = Path("../data/epitope_buried_.pickle").resolve()
-    df.to_pickle(output_path)
-    ag_atoms = sum(len(record["ag_ab_interface"]) for record in new_df)
-    ab_atoms = sum(len(record["ab_ag_interface"]) for record in new_df)
-    ag_residues = sum(
-        len({tuple(res[:3]) for res in record["ag_ab_interface_res"]})
-        for record in new_df
+    run_pair_workflow(
+        input_df,
+        args.output,
+        args.contact_cutoff,
+        use_contact_filter=not args.no_contact_filter,
+        use_burial_filter=not args.no_burial_filter,
     )
-    ab_residues = sum(
-        len({tuple(res[:3]) for res in record["ab_ag_interface_res"]})
-        for record in new_df
-    )
-    print("\nCDR interface calculation summary")
-    print(f"Input rows: {len(input_df)}")
-    print(f"Rows processed: {len(new_df)}")
-    print(
-        "Rows skipped: "
-        f"{skipped_nonprotein + skipped_pdb2pqr + skipped_special_case} "
-        f"(non-protein antigen: {skipped_nonprotein}; "
-        f"PDB2PQR failures: {skipped_pdb2pqr}; "
-        f"excluded 4cc8 case: {skipped_special_case})"
-    )
-    print(f"Interface atoms: antigen {ag_atoms}; antibody {ab_atoms}")
-    print(f"Interface residues: antigen {ag_residues}; antibody {ab_residues}")
-    print(f"Output pickle: {output_path}")
